@@ -8,6 +8,7 @@ This runs the same 5-agent orchestration used by the Flask UI, using inputs from
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -31,11 +32,14 @@ def load_config(project_root: Path) -> dict:
 
 def main() -> None:
     project_root = Path(__file__).resolve().parent
-    env = load_dotenv_file(project_root / ".env")
+    parser = argparse.ArgumentParser(description="Run the five-agent InvoiceHound workflow.")
+    parser.add_argument("--live", action="store_true", help="Enable configured provider and integration calls.")
+    args = parser.parse_args()
+    env = load_dotenv_file(project_root / ".env") if args.live else {}
     config = load_config(project_root)
 
-    execute_actions = bool(config.get("execute_actions", False))
-    dry_run = bool(config.get("dry_run", not execute_actions))
+    execute_actions = args.live and bool(config.get("execute_actions", False))
+    dry_run = not execute_actions or bool(config.get("dry_run", False))
 
     deepseek_client = DeepSeekClient(
         api_key=env.get("DEEPSEEK_API_KEY", ""),
@@ -93,6 +97,7 @@ def main() -> None:
     result = ceo.run(startup_idea=startup_idea, dry_run=dry_run)
     print("\n=== InvoiceHound MAS complete ===")
     print(f"QA passed   : {result.get('qa', {}).get('passed')}")
+    print(f"Publication : {result['publication']['status']}")
     print(f"Decision log: {result.get('decision_log_path')}")
     print(f"Message log : {result.get('message_log_path')}")
     print("\nFinal summary:\n")

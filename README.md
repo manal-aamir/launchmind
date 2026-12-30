@@ -18,32 +18,23 @@ This repository contains a 5-agent Multi‑Agent System (MAS) that runs end‑to
 
 ---
 
-## Setup
+## Run the local demo
 
-```bash
-git clone https://github.com/manal-aamir/launchmind-SIXSEVEN.git
-cd launchmind-SIXSEVEN
+Use Python with Flask, LangGraph, and langchain-core installed. Install the full dependency list with `python -m pip install -r requirements.txt` when you want the optional provider SDKs.
 
-pip install -r requirements.txt
+| Command | What it demonstrates |
+|---|---|
+| `python -X utf8 main.py` | Executes the five-agent LangGraph workflow using mock model outputs and dry-run integrations. Prints QA results and the paths to the decision and message logs. |
+| `python -X utf8 invoicehound_demo.py` | Generates a synthetic invoice and previews Day 1, Day 7, and Day 14 reminder actions. |
+| `python -X utf8 invoicehound_demo.py --mark-paid` | Shows the internal split down to the cent. |
+| `python -X utf8 app.py` | Starts the local Flask interface at http://127.0.0.1:8080. |
+| `python -X utf8 -m unittest -v test_invoicehound` | Runs the offline regression suite. |
 
-cp .env.example .env
-# edit .env and add your real keys
-```
+### Try the complete flow locally
 
-### Run the system (end-to-end)
+Start Flask, open http://127.0.0.1:8080, and enter a synthetic invoice (for example, one PKR 100 line item and three team members with one hour each). Check **Run multi-agent pipeline** to see the QA stage. On the dashboard, download the client invoice, preview a Day 14 reminder, and mark the invoice paid. The three shares should be PKR 33.34, 33.33, and 33.33. For concurrent delivery and failed-QA demonstrations, run the regression suite above.
 
-```bash
-python3 main.py
-```
-
-### Run the Flask UI
-
-```bash
-python3 app.py
-# open http://127.0.0.1:5000
-```
-
----
+The shipped configuration keeps live actions disabled. See [the engineering audit](ENGINEERING-AUDIT.md) before connecting external integrations.
 
 ## Platforms / integrations (what the agents do)
 
@@ -52,13 +43,6 @@ python3 app.py
 - **Slack**: reminders + launch post + CEO final summary
 - **SendGrid**: sends invoice emails, Day 14 reminder (PDF attachment), and payout PDFs to team members after payment
 - **Redis (bonus)**: pub/sub message transport (falls back to in-memory if Redis not running)
-
----
-
-## Slack workspace link / screenshots
-
-Add your Slack invite link here (or include screenshots of the bot posting in `#launches`):
-- Slack invite: *https://app.slack.com/client/T71NF2AUX/C0ANVB4HEE8*
 
 ---
 

@@ -15,6 +15,8 @@ Then open http://127.0.0.1:5000
 """
 
 import json
+import os
+import secrets
 import threading
 from datetime import date
 from pathlib import Path
@@ -41,6 +43,7 @@ from multi_agent_system.integrations.sendgrid_client import SendGridClient
 from multi_agent_system.integrations.slack_client import SlackClient
 from multi_agent_system.invoice_engine import InvoiceEngine, LineItem, TeamMember
 from multi_agent_system.redis_bus import RedisBus
+from multi_agent_system.reminder_delivery import ReminderDelivery
 from multi_agent_system.reminder_engine import ReminderEngine
 
 # ---------------------------------------------------------------------------
@@ -48,15 +51,15 @@ from multi_agent_system.reminder_engine import ReminderEngine
 # ---------------------------------------------------------------------------
 
 app = Flask(__name__)
-app.secret_key = "invoicehound-secret-2026"
+app.secret_key = os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 STORE_DIR = PROJECT_ROOT / "invoice_store"
 STORE_DIR.mkdir(exist_ok=True)
 
-env = load_dotenv_file(PROJECT_ROOT / ".env")
 config = json.loads((PROJECT_ROOT / "startup_config.json").read_text()) if (PROJECT_ROOT / "startup_config.json").exists() else {}
-execute_actions = config.get("execute_actions", False)
+execute_actions = config.get("execute_actions", False) is True
+env = load_dotenv_file(PROJECT_ROOT / ".env") if execute_actions else {}
 
 # Clients
 slack_client    = SlackClient(bot_token=env.get("SLACK_BOT_TOKEN", ""))
@@ -94,6 +97,7 @@ reminder_engine = ReminderEngine(
     sendgrid_client=sendgrid_client,
     slack_channel_id=env.get("SLACK_CHANNEL_ID", "") or env.get("LAUNCHES_CHANNEL_ID", ""),
     dry_run=not execute_actions,
+    delivery=ReminderDelivery(STORE_DIR / "reminders.sqlite3"),
 )
 
 
@@ -417,39 +421,43 @@ def submit():
     f = request.form
     development_request = f.get("development_request", "").strip()
 
-    descs  = f.getlist("item_desc[]")
-    qtys   = f.getlist("item_qty[]")
-    prices = f.getlist("item_price[]")
-    items  = [
-        LineItem(description=d, quantity=float(q), unit_price=float(p))
-        for d, q, p in zip(descs, qtys, prices)
-        if d.strip()
-    ]
-    if not items:
-        flash("Add at least one invoice item.", "error")
-        return redirect(url_for("new_invoice_page"))
+    try:
+        descs  = f.getlist("item_desc[]")
+        qtys   = f.getlist("item_qty[]")
+        prices = f.getlist("item_price[]")
+        items  = [
+            LineItem(description=d, quantity=float(q), unit_price=float(p))
+            for d, q, p in zip(descs, qtys, prices, strict=True)
+            if d.strip()
+        ]
+        if not items:
+            flash("Add at least one invoice item.", "error")
+            return redirect(url_for("new_invoice_page"))
 
-    names  = f.getlist("member_name[]")
-    roles  = f.getlist("member_role[]")
-    emails = f.getlist("member_email[]")
-    hours  = f.getlist("member_hours[]")
-    team   = [
-        TeamMember(name=n, email=e, hours_worked=float(h), role=r)
-        for n, r, e, h in zip(names, roles, emails, hours)
-        if n.strip()
-    ]
-    if not team:
-        flash("Add at least one team member.", "error")
-        return redirect(url_for("new_invoice_page"))
+        names  = f.getlist("member_name[]")
+        roles  = f.getlist("member_role[]")
+        emails = f.getlist("member_email[]")
+        hours  = f.getlist("member_hours[]")
+        team   = [
+            TeamMember(name=n, email=e, hours_worked=float(h), role=r)
+            for n, r, e, h in zip(names, roles, emails, hours, strict=True)
+            if n.strip()
+        ]
+        if not team:
+            flash("Add at least one team member.", "error")
+            return redirect(url_for("new_invoice_page"))
 
-    inv = invoice_engine.create_invoice(
-        project_name=f["project_name"],
-        client_name=f["client_name"],
-        client_email=f["client_email"],
-        team_members=team,
-        line_items=items,
-        days_until_due=int(f.get("days_due", 14)),
-    )
+        inv = invoice_engine.create_invoice(
+            project_name=f["project_name"],
+            client_name=f["client_name"],
+            client_email=f["client_email"],
+            team_members=team,
+            line_items=items,
+            days_until_due=int(f.get("days_due", 14)),
+        )
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("new_invoice_page"))
     record = _invoice_to_record(inv)
     record["project_description"] = development_request
     _save(record)
@@ -458,27 +466,19 @@ def submit():
     do_slack  = "post_slack"  in f
     do_agents = "run_agents"  in f
 
-    if do_email:
+    if do_email and execute_actions:
         try:
-            email_copy = groq_client.write_invoice_email(
-                project_name=inv.project_name,
-                client_name=inv.client_name,
-                total_amount=inv.total_amount,
-                currency=inv.currency,
-                due_date=inv.due_date,
-                invoice_id=inv.invoice_id,
-                line_items=record["line_items"],
-            )
-            subject = email_copy.get("subject", f"Invoice {inv.invoice_id}")
+            invoice_engine.approve_delivery(inv)
+            subject = f"Invoice {inv.invoice_id}"
 
             # Plain text body — clean and professional, no inline invoice HTML
             plain_body = (
                 f"Dear {inv.client_name},\n\n"
-                f"Please find your invoice attached for {inv.project_name}.\n\n"
+                f"Here are the invoice details for {inv.project_name}.\n\n"
                 f"Invoice ID: {inv.invoice_id}\n"
-                f"Total: Rs {inv.total_amount:,.2f}\n"
+                f"Total: {inv.currency} {inv.total_amount:,.2f}\n"
                 f"Due Date: {inv.due_date}\n\n"
-                f"Please review the attached PDF and let us know if you have any questions.\n\n"
+                "Let us know if you have any questions.\n\n"
                 f"Best regards,\nThe InvoiceHound Team"
             )
 
@@ -504,7 +504,7 @@ def submit():
                 pdf_bytes=pdf_bytes,
                 pdf_filename=f"InvoiceHound_{inv.invoice_id}.pdf",
             ) if execute_actions else {"ok": "dry-run"}
-            record["email_sent"] = bool(receipt.get("ok"))
+            record["email_sent"] = receipt.get("ok") in (True, "True")
             record["email_receipt"] = receipt
             if not record["email_sent"]:
                 record["email_error"] = str(receipt.get("error", "Email send failed"))
@@ -519,7 +519,8 @@ def submit():
     if do_slack:
         try:
             result = reminder_engine.check_and_send(inv, simulate_days_overdue=1)
-            record["slack_reminders"].append("Day 1")
+            if result["receipts"].get("slack", {}).get("status") == "accepted":
+                record["slack_reminders"].append("Day 1")
             record["reminder_receipts"] = {"day_1": result}
         except Exception as exc:
             record["reminder_receipts"] = {"day_1": {"ok": False, "error": str(exc)}}
@@ -672,11 +673,25 @@ def remind(invoice_id, day):
         inv = _rebuild_invoice(record)
         result = reminder_engine.check_and_send(inv, simulate_days_overdue=day)
 
-        label = f"Day {day}"
-        if label not in record.get("slack_reminders", []):
-            record.setdefault("slack_reminders", []).append(label)
+        receipt = next(iter(result["receipts"].values()), {})
+        stage = result["action_taken"]
+        if receipt.get("status") == "accepted" and not receipt.get("duplicate"):
+            label = {"day_1_slack": "Day 1", "day_7_slack": "Day 7", "day_14_email": "Day 14"}[stage]
+            reminders = record.setdefault("slack_reminders", [])
+            if label not in reminders:
+                reminders.append(label)
+        record.setdefault("reminder_receipts", {})[stage] = result
         _save(record)
-        flash(f"Day {day} reminder triggered for {invoice_id}.", "success")
+        if receipt.get("duplicate"):
+            flash(f"Reminder already attempted for {invoice_id}. Delivery: {receipt['status']}.", "info")
+        elif receipt.get("status") == "needs_review":
+            flash("Delivery is uncertain. Check the provider before resending.", "error")
+        elif receipt.get("ok") == "dry-run":
+            flash("Reminder preview complete.", "info")
+        elif receipt.get("status") == "accepted":
+            flash(f"Reminder accepted for {invoice_id}.", "success")
+        else:
+            flash("No reminder was sent.", "info")
     except Exception as e:
         flash(f"Reminder failed: {e}", "error")
     return redirect(url_for("dashboard"))
@@ -688,10 +703,7 @@ def download_invoice(invoice_id):
     try:
         record = _load(invoice_id)
         inv = _rebuild_invoice(record)
-        # Compute splits so the confidential section shows in the HTML
-        if not inv.payment_splits and inv.team_members:
-            inv.calculate_splits()
-        html = invoice_engine.generate_html(inv, include_internal_split=True)
+        html = invoice_engine.generate_html(inv, include_internal_split=False)
         return Response(
             html,
             mimetype="text/html",
@@ -727,6 +739,9 @@ def download_member_invoice(invoice_id, member_name):
 def mark_paid(invoice_id):
     try:
         record = _load(invoice_id)
+        if record.get("paid"):
+            flash("This invoice is already marked paid.", "info")
+            return redirect(url_for("dashboard"))
         inv = _rebuild_invoice(record)
         result = reminder_engine.distribute_payment(inv)
         record["paid"] = True
@@ -785,7 +800,7 @@ def mark_paid(invoice_id):
                         )
         _save(record)
         flash(
-            "Payment received! Team splits calculated, Slack notified, and payout PDFs emailed to team.",
+            "Payment recorded and team splits calculated.",
             "success",
         )
     except Exception as e:
@@ -864,4 +879,4 @@ if __name__ == "__main__":
     print("  InvoiceHound 🐕  →  http://127.0.0.1:8080")
     print(f"  Live actions : {'YES — Slack/Email/GitHub active' if execute_actions else 'NO  — dry-run (set execute_actions: true in startup_config.json)'}")
     print("=" * 55)
-    app.run(debug=True, port=8080)
+    app.run(host="127.0.0.1", port=8080)

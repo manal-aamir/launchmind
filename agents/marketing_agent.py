@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html import escape
 from typing import Any, Dict, List
 
 from multi_agent_system.groq_client import GroqClient
@@ -50,7 +51,7 @@ class MarketingAgent:
 
     @staticmethod
     def _plain_to_html(plain_text: str) -> str:
-        return f"<p>{(plain_text or '').replace(chr(10), '<br>')}</p>"
+        return f"<p>{escape(plain_text or '').replace(chr(10), '<br>')}</p>"
 
     def run(self, task: TaskMessage, revision_instruction: str = "") -> AgentResult:
         product_spec = task.context.get("product_spec", {})
@@ -63,38 +64,14 @@ class MarketingAgent:
             revision_instruction=revision_instruction,
         )
 
-        cold_email = assets.get("cold_email", {}) or {}
-        subject = str(cold_email.get("subject", "InvoiceHound launch"))
-        body = str(cold_email.get("body", ""))
-        html = self._plain_to_html(body)
-
-        email_receipt: Dict[str, Any] = {"ok": "False", "status_code": "dry-run", "error": ""}
-        slack_receipt: Dict[str, Any] = {"ok": False, "reason": "dry-run_or_missing_channel"}
-
-        if not self.dry_run:
-            email_receipt = self.sendgrid_client.send_email(
-                subject=subject, plain_text=body, html_text=html
-            )
-            if self.launches_channel_id:
-                blocks = self._build_launch_blocks(
-                    tagline=str(assets.get("tagline", "")),
-                    landing_description=str(assets.get("landing_description", "")),
-                    pr_url=pr_url,
-                )
-                slack_receipt = self.slack_client.post_block_message(
-                    channel=self.launches_channel_id,
-                    text="InvoiceHound launch update",
-                    blocks=blocks,
-                )
-
         output: Dict[str, Any] = {
             "tagline": assets.get("tagline", ""),
             "landing_description": assets.get("landing_description", ""),
             "cold_email": assets.get("cold_email", {}),
             "social_posts": assets.get("social_posts", {}),
             "pr_url": pr_url,
-            "email_receipt": email_receipt,
-            "slack_receipt": slack_receipt,
+            "email_receipt": {"ok": False, "reason": "draft"},
+            "slack_receipt": {"ok": False, "reason": "draft"},
         }
         return AgentResult(
             agent_name=self.agent_name,
@@ -102,6 +79,25 @@ class MarketingAgent:
             output=output,
             revision_round=1 if revision_instruction else 0,
         )
+
+    def publish(self, draft: dict, pr_url: str, *, approved: bool) -> dict:
+        if self.dry_run or approved is not True:
+            raise ValueError("Approved QA is required to publish marketing.")
+        result = dict(draft, pr_url=pr_url)
+        email = result["cold_email"]
+        body = str(email.get("body", ""))
+        result["email_receipt"] = self.sendgrid_client.send_email(
+            subject=str(email.get("subject", "InvoiceHound launch")),
+            plain_text=body,
+            html_text=self._plain_to_html(body),
+        )
+        if self.launches_channel_id:
+            result["slack_receipt"] = self.slack_client.post_block_message(
+                channel=self.launches_channel_id,
+                text="InvoiceHound launch update",
+                blocks=self._build_launch_blocks(result["tagline"], result["landing_description"], pr_url),
+            )
+        return result
 
 
 __all__ = ["MarketingAgent"]

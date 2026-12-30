@@ -41,7 +41,7 @@ from multi_agent_system.models import MessageBus
 CFG_PATH   = Path(__file__).parent / "startup_config.json"
 cfg        = json.loads(CFG_PATH.read_text()) if CFG_PATH.exists() else {}
 IDEA       = cfg.get("startup_idea", "InvoiceHound — freelance invoice and payment-split tool")
-DRY_RUN    = not cfg.get("execute_actions", False)
+DRY_RUN    = True  # This alternate demo has no publication approval gate.
 OUT_DIR    = Path(__file__).parent
 LOGS_DIR   = OUT_DIR / "logs"
 LOGS_DIR.mkdir(exist_ok=True)

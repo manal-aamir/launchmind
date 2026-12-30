@@ -11,3 +11,8 @@ testing-githubAPI.png
 twilio_2FA_recovery_code.txt
 __pycache__/
 logs/
+.local-deps/
+*.log
+
+*.sqlite3
+*.sqlite3-*

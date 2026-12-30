@@ -15,6 +15,7 @@ import json
 from datetime import date, timedelta
 from typing import Any, Dict
 
+from multi_agent_system.reminder_delivery import ReminderDelivery
 from multi_agent_system.invoice_engine import InvoiceEngine, InvoiceRecord
 from multi_agent_system.integrations.sendgrid_client import SendGridClient
 from multi_agent_system.integrations.slack_client import SlackClient
@@ -33,11 +34,15 @@ class ReminderEngine:
         sendgrid_client: SendGridClient,
         slack_channel_id: str,
         dry_run: bool = True,
+        delivery: ReminderDelivery | None = None,
     ) -> None:
         self.slack_client = slack_client
         self.sendgrid_client = sendgrid_client
         self.slack_channel_id = slack_channel_id
         self.dry_run = dry_run
+        self.delivery = delivery
+        if not dry_run and delivery is None:
+            raise ValueError("Live reminders require a persistent delivery ledger.")
         self._invoice_engine = InvoiceEngine()
 
     # ------------------------------------------------------------------
@@ -95,7 +100,7 @@ class ReminderEngine:
 
 This is a formal notice that invoice {inv.invoice_id} for {inv.project_name} remains unpaid.
 
-Amount due: Rs {inv.total_amount:,.2f}
+Amount due: {inv.currency} {inv.total_amount:,.2f}
 Original due date: {inv.due_date}
 Days overdue: 14
 
@@ -231,6 +236,9 @@ The {inv.project_name} Team
         days = simulate_days_overdue if simulate_days_overdue is not None else self._days_overdue(inv)
         result: Dict[str, Any] = {"days_overdue": days, "action_taken": "none", "receipts": {}}
 
+        if days >= 1 and not self.dry_run:
+            self._invoice_engine.approve_delivery(inv)
+
         if days >= 14:
             result["action_taken"] = "day_14_email"
             subject = self._email_subject_day14(inv)
@@ -248,13 +256,14 @@ The {inv.project_name} Team
                 except Exception:
                     pdf_bytes = None
             if not self.dry_run:
-                receipt = self.sendgrid_client.send_email(
+                receipt = self.delivery.send_once(inv.invoice_id, "day_14", lambda: self.sendgrid_client.send_email(
+                    to_email=inv.client_email,
                     subject=subject,
                     plain_text=body_text,
                     html_text=body_html,
                     pdf_bytes=pdf_bytes,
                     pdf_filename=f"InvoiceHound_{inv.invoice_id}.pdf",
-                )
+                ))
                 result["receipts"]["email"] = receipt
             else:
                 result["receipts"]["email"] = {"ok": "dry-run", "subject": subject}
@@ -263,11 +272,11 @@ The {inv.project_name} Team
             result["action_taken"] = "day_7_slack"
             blocks = self._slack_blocks_day7(inv)
             if not self.dry_run and self.slack_channel_id:
-                receipt = self.slack_client.post_block_message(
+                receipt = self.delivery.send_once(inv.invoice_id, "day_7", lambda: self.slack_client.post_block_message(
                     channel=self.slack_channel_id,
                     text=f"Payment overdue (7 days): {inv.invoice_id}",
                     blocks=blocks,
-                )
+                ))
                 result["receipts"]["slack"] = receipt
             else:
                 result["receipts"]["slack"] = {"ok": "dry-run", "day": 7}
@@ -276,11 +285,11 @@ The {inv.project_name} Team
             result["action_taken"] = "day_1_slack"
             blocks = self._slack_blocks_day1(inv)
             if not self.dry_run and self.slack_channel_id:
-                receipt = self.slack_client.post_block_message(
+                receipt = self.delivery.send_once(inv.invoice_id, "day_1", lambda: self.slack_client.post_block_message(
                     channel=self.slack_channel_id,
                     text=f"Payment reminder (Day 1): {inv.invoice_id}",
                     blocks=blocks,
-                )
+                ))
                 result["receipts"]["slack"] = receipt
             else:
                 result["receipts"]["slack"] = {"ok": "dry-run", "day": 1}
@@ -292,6 +301,8 @@ The {inv.project_name} Team
         Called when client pays. Returns split summary.
         Posts a Slack notification to the team.
         """
+        if not self.dry_run:
+            self._invoice_engine.approve_delivery(inv)
         inv.paid = True
         splits = inv.calculate_splits()
 

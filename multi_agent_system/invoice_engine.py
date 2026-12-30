@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from fractions import Fraction
+from math import isfinite
 from typing import List
 
 
@@ -60,17 +62,29 @@ class InvoiceRecord:
 
     def calculate_splits(self) -> dict:
         """Distribute total by hours worked proportion."""
-        total_hours = sum(m.hours_worked for m in self.team_members)
-        if total_hours == 0:
-            return {}
+        hours = [Fraction(str(member.hours_worked)) for member in self.team_members]
+        total_hours = sum(hours)
+        if not total_hours:
+            self.payment_splits = {}
+            return self.payment_splits
+
+        total_cents = round(self.total_amount * 100)
+        exact_shares = [total_cents * value / total_hours for value in hours]
+        cents = [int(share) for share in exact_shares]
+        remainder_order = sorted(
+            range(len(cents)), key=lambda i: exact_shares[i] - cents[i], reverse=True
+        )
+        for i in remainder_order[:total_cents - sum(cents)]:
+            cents[i] += 1
+
         splits = {}
-        for member in self.team_members:
-            share = round((member.hours_worked / total_hours) * self.total_amount, 2)
+        for index, member in enumerate(self.team_members):
+            share = cents[index] / 100
             splits[member.name] = {
                 "email": member.email,
                 "role": member.role,
                 "hours": member.hours_worked,
-                "percentage": round((member.hours_worked / total_hours) * 100, 1),
+                "percentage": float(round((hours[index] / total_hours) * 100, 1)),
                 "amount": share,
             }
         self.payment_splits = splits
@@ -92,6 +106,19 @@ class InvoiceEngine:
         days_until_due: int = 14,
         currency: str = "PKR",
     ) -> InvoiceRecord:
+        names = [member.name.strip().casefold() for member in team_members]
+        if not names or not all(names) or len(set(names)) != len(names):
+            raise ValueError("Team members must have distinct, non-empty names.")
+        if any(not isfinite(m.hours_worked) or m.hours_worked < 0 for m in team_members):
+            raise ValueError("Team hours must be finite and non-negative.")
+        if not any(m.hours_worked > 0 for m in team_members):
+            raise ValueError("At least one team member must have logged hours.")
+        if not line_items or any(
+            not isfinite(item.quantity) or not isfinite(item.unit_price)
+            or item.quantity <= 0 or item.unit_price < 0
+            for item in line_items
+        ):
+            raise ValueError("Invoice items need positive quantities and non-negative prices.")
         today = date.today()
         invoice = InvoiceRecord(
             invoice_id=f"INV-{uuid.uuid4().hex[:8].upper()}",
@@ -107,15 +134,22 @@ class InvoiceEngine:
         invoice.calculate_splits()
         return invoice
 
+    @staticmethod
+    def approve_delivery(inv: InvoiceRecord) -> None:
+        """Check the financial artifact before an external action."""
+        if not inv.client_email.strip() or not isfinite(inv.total_amount) or inv.total_amount < 0:
+            raise ValueError("Invoice QA requires a client recipient and valid total.")
+        expected = replace(inv, payment_splits={}).calculate_splits()
+        if not expected or inv.payment_splits != expected:
+            raise ValueError("Invoice QA failed: payment splits do not reconcile.")
+
     def generate_html(
         self,
         inv: InvoiceRecord,
         include_internal_split: bool = False,
         show_status_banner: bool = True,
     ) -> str:
-        subtotal = inv.total_amount
-        gst      = round(subtotal * 0.10, 2)
-        total    = round(subtotal + gst, 2)
+        total = inv.total_amount
         status_color = "#16a34a" if inv.paid else "#dc2626"
         status_label = "PAID"    if inv.paid else "UNPAID"
 
@@ -139,8 +173,8 @@ class InvoiceEngine:
               <td style="text-align:center;border:1px solid #d1d5db;padding:9px 8px">{idx}</td>
               <td style="border:1px solid #d1d5db;padding:9px 12px">{item.description}</td>
               <td style="text-align:center;border:1px solid #d1d5db;padding:9px 8px">{qty_display}</td>
-              <td style="text-align:right;border:1px solid #d1d5db;padding:9px 12px">Rs {item.unit_price:,.2f}</td>
-              <td style="text-align:right;border:1px solid #d1d5db;padding:9px 12px;font-weight:600">Rs {item.total:,.2f}</td>
+              <td style="text-align:right;border:1px solid #d1d5db;padding:9px 12px">{inv.currency} {item.unit_price:,.2f}</td>
+              <td style="text-align:right;border:1px solid #d1d5db;padding:9px 12px;font-weight:600">{inv.currency} {item.total:,.2f}</td>
             </tr>"""
 
         split_rows = ""
@@ -151,7 +185,7 @@ class InvoiceEngine:
               <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;color:#6b7280">{data['role']}</td>
               <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;text-align:center">{data['hours']}h</td>
               <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;text-align:center">{data['percentage']}%</td>
-              <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;text-align:right;color:#16a34a;font-weight:700">Rs {data['amount']:,.2f}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;text-align:right;color:#16a34a;font-weight:700">{inv.currency} {data['amount']:,.2f}</td>
             </tr>"""
 
         internal_split_html = (
@@ -318,18 +352,6 @@ class InvoiceEngine:
         </tr>
       </thead>
       <tbody>{item_rows}</tbody>
-      <tfoot>
-        <tr>
-          <td colspan="3" style="border-color:transparent"></td>
-          <td style="text-align:right;color:#6b7280">Subtotal</td>
-          <td style="text-align:right;font-weight:600">Rs {subtotal:,.2f}</td>
-        </tr>
-        <tr>
-          <td colspan="3" style="border-color:transparent"></td>
-          <td style="text-align:right;color:#6b7280">GST (10%)</td>
-          <td style="text-align:right">Rs {gst:,.2f}</td>
-        </tr>
-      </tfoot>
     </table>
   </div>
 
@@ -338,7 +360,7 @@ class InvoiceEngine:
     <div class="totals-box">
       <div class="totals-row grand">
         <span>Total Due</span>
-        <span>Rs {total:,.2f}</span>
+        <span>{inv.currency} {total:,.2f}</span>
       </div>
     </div>
   </div>
@@ -362,9 +384,7 @@ class InvoiceEngine:
         if not data:
             return f"<p>No split data found for {member_name}</p>"
 
-        subtotal = data["amount"]
-        gst      = round(subtotal * 0.10, 2)
-        total    = round(subtotal + gst, 2)
+        total = data["amount"]
         total_hours = sum(v["hours"] for v in inv.payment_splits.values())
 
         return f"""<!doctype html>
@@ -481,12 +501,8 @@ class InvoiceEngine:
           <td style="text-align:right">{data['percentage']}%</td>
         </tr>
         <tr style="background:#f9fafb">
-          <td style="font-weight:700;color:#166534">Your earnings (excl. GST)</td>
-          <td style="text-align:right;font-weight:700;color:#166534">{inv.currency} {subtotal:,.2f}</td>
-        </tr>
-        <tr style="background:#fff">
-          <td>GST (10%)</td>
-          <td style="text-align:right">{inv.currency} {gst:,.2f}</td>
+          <td style="font-weight:700;color:#166534">Your earnings</td>
+          <td style="text-align:right;font-weight:700;color:#166534">{inv.currency} {total:,.2f}</td>
         </tr>
         <tr style="background:#f9fafb">
           <td style="font-weight:800;color:#166534">YOUR TOTAL</td>
@@ -499,8 +515,6 @@ class InvoiceEngine:
   <!-- Totals -->
   <div class="totals">
     <div class="totals-box">
-      <div class="totals-row"><span>Subtotal</span><span>{inv.currency} {subtotal:,.2f}</span></div>
-      <div class="totals-row"><span>GST (10%)</span><span>{inv.currency} {gst:,.2f}</span></div>
       <div class="totals-row grand"><span>Your Total ({inv.currency})</span><span>{inv.currency} {total:,.2f}</span></div>
     </div>
   </div>

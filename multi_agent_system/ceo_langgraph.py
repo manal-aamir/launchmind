@@ -156,7 +156,7 @@ def node_qa_first(state: CEOPipelineState, config: RunnableConfig) -> Dict[str, 
         )
         qa_reply = ceo._wait_for_reply(from_agent="qa", parent_message_id=qa_sent["message_id"])
         qa_payload = qa_reply.get("payload") or {}
-        qa_passed = bool(qa_payload.get("passed", False))
+        qa_passed = qa_payload.get("passed") is True
         qa_notes = str(qa_payload.get("notes", ""))
         qa_issues = list(qa_payload.get("issues", []))
         qa_report = qa_payload.get("report", {})
@@ -270,7 +270,7 @@ def node_qa_second(state: CEOPipelineState, config: RunnableConfig) -> Dict[str,
             parent_message_id=qa_sent2["message_id"],
         )
         qa_payload2 = qa_reply2.get("payload") or {}
-        qa_passed = bool(qa_payload2.get("passed", False))
+        qa_passed = qa_payload2.get("passed") is True
         qa_notes = str(qa_payload2.get("notes", ""))
         qa_issues = list(qa_payload2.get("issues", []))
         qa_report = qa_payload2.get("report", {})
@@ -308,9 +308,39 @@ def node_finalize(state: CEOPipelineState, config: RunnableConfig) -> Dict[str, 
     ceo = _ceo(config)
     startup_idea = state["startup_idea"]
     dry_run = bool(state.get("dry_run", False))
-    outputs = state["outputs"]
+    outputs = dict(state["outputs"])
     qa_notes = str(state.get("qa_notes", ""))
     qa_issues = list(state.get("qa_issues", []))
+    report = dict(state.get("qa_report") or {})
+    publish_allowed = (
+        not dry_run and not ceo.dry_run_actions
+        and state.get("qa_passed") is True
+        and report.get("mock_review") is False
+        and ceo.groq.enabled
+    )
+    publication = {"status": "blocked"}
+    if publish_allowed:
+        try:
+            outputs["engineer"] = ceo.engineer_agent.publish(outputs["engineer"], approved=True)
+            report["review_receipt"] = ceo.qa_agent.publish_review(
+                outputs["engineer"]["pr_number"], approved=True
+            )
+            outputs["marketing"] = ceo.marketing_agent.publish(
+                outputs["marketing"], outputs["engineer"]["pr_url"], approved=True
+            )
+            email = outputs["marketing"]["email_receipt"]
+            slack = outputs["marketing"]["slack_receipt"]
+            accepted = email.get("ok") in (True, "True") and (
+                not ceo.launches_channel_id or slack.get("ok") is True
+            )
+            publication = {"status": "submitted" if accepted else "needs_review"}
+        except Exception as exc:
+            publication = {"status": "needs_review", "error_type": type(exc).__name__}
+            ceo._log("publication", "Publication stopped; reconcile external state before retrying.")
+    elif dry_run:
+        publication = {"status": "dry_run"}
+    else:
+        ceo._log("publication", "Publication blocked: verified live QA approval required.")
 
     final_summary = ceo.groq.summarize_for_slack(
         startup_idea=startup_idea,
@@ -326,14 +356,14 @@ def node_finalize(state: CEOPipelineState, config: RunnableConfig) -> Dict[str, 
     )
 
     slack_response: Dict[str, Any] = {"ok": False, "reason": "dry_run_or_missing_channel"}
-    if not dry_run and ceo.slack_channel_id:
+    if publication["status"] == "submitted" and ceo.slack_channel_id:
         slack_response, post_failure = safe_call(
             ceo.slack_client.post_message,
             ceo.slack_channel_id,
-            final_summary,
+            f"QA approved the InvoiceHound launch. GitHub PR: {outputs['engineer']['pr_url']}",
             agent_name="ceo",
             operation="post_slack_summary",
-            retries=2,
+            retries=0,
             fallback={"ok": False, "reason": "slack_send_failed"},
         )
         if post_failure:
@@ -347,7 +377,7 @@ def node_finalize(state: CEOPipelineState, config: RunnableConfig) -> Dict[str, 
                 payload={"summary": final_summary, "slack_response": slack_response},
             )
     else:
-        ceo._log("slack", "Skipped Slack post (dry_run or missing SLACK_CHANNEL_ID).")
+        ceo._log("slack", "Skipped Slack post (dry run, QA failed, or missing channel).")
 
     ceo._stop_redis_workers()
 
@@ -364,7 +394,8 @@ def node_finalize(state: CEOPipelineState, config: RunnableConfig) -> Dict[str, 
         "task_messages": task_messages,
         "agent_outputs": outputs,
         "qa": {"passed": state.get("qa_passed", False), "notes": qa_notes, "issues": qa_issues},
-        "qa_report": state.get("qa_report"),
+        "qa_report": report,
+        "publication": publication,
         "slack_response": slack_response,
         "decision_log_path": str(log_path),
         "message_log_path": str(msg_path),

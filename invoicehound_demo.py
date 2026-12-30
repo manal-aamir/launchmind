@@ -24,6 +24,7 @@ from multi_agent_system.env_utils import load_dotenv_file
 from multi_agent_system.integrations.sendgrid_client import SendGridClient
 from multi_agent_system.integrations.slack_client import SlackClient
 from multi_agent_system.invoice_engine import InvoiceEngine, LineItem, TeamMember
+from multi_agent_system.reminder_delivery import ReminderDelivery
 from multi_agent_system.reminder_engine import ReminderEngine
 
 
@@ -63,8 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     project_root = Path(__file__).resolve().parent
-    env = load_dotenv_file(project_root / ".env")
     args = build_parser().parse_args()
+    env = load_dotenv_file(project_root / ".env") if args.execute_actions else {}
 
     dry_run = not args.execute_actions
 
@@ -115,6 +116,7 @@ def main() -> None:
         sendgrid_client=sendgrid_client,
         slack_channel_id=env.get("SLACK_CHANNEL_ID", "") or env.get("LAUNCHES_CHANNEL_ID", ""),
         dry_run=dry_run,
+        delivery=ReminderDelivery(project_root / "reminders.sqlite3"),
     )
 
     print()

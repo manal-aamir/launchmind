@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
-from openai import OpenAI
 
 from multi_agent_system.prompts import compose_system_prompt
 
@@ -19,7 +18,11 @@ class DeepSeekClient:
     def __init__(self, api_key: str, model: str = "deepseek-chat", base_url: str = "https://api.deepseek.com") -> None:
         self.model = model
         self.enabled = bool(api_key)
-        self._client: Optional[OpenAI] = OpenAI(api_key=api_key, base_url=base_url) if self.enabled else None
+        self._client = None
+        if self.enabled:
+            from openai import OpenAI
+
+            self._client = OpenAI(api_key=api_key, base_url=base_url)
 
     @staticmethod
     def _extract_json(text: str) -> Dict[str, Any]:

@@ -3,11 +3,6 @@
 import base64
 from typing import Dict, Optional
 
-from python_http_client.exceptions import HTTPError
-from sendgrid import SendGridAPIClient
-from sendgrid.helpers.mail import Attachment, FileContent, FileName, FileType, Mail
-
-
 class SendGridClient:
     def __init__(self, api_key: str, from_email: str, to_email: str) -> None:
         self.api_key = api_key
@@ -21,10 +16,16 @@ class SendGridClient:
         html_text: str,
         pdf_bytes: Optional[bytes] = None,
         pdf_filename: str = "invoice.pdf",
+        *,
+        to_email: Optional[str] = None,
     ) -> Dict[str, str]:
+        from python_http_client.exceptions import HTTPError
+        from sendgrid import SendGridAPIClient
+        from sendgrid.helpers.mail import Attachment, FileContent, FileName, FileType, Mail
+
         message = Mail(
             from_email=self.from_email,
-            to_emails=self.to_email,
+            to_emails=self.to_email if to_email is None else to_email,
             subject=subject,
             plain_text_content=plain_text,
             html_content=html_text,

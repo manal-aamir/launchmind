@@ -19,7 +19,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from groq import Groq
 
 from multi_agent_system.models import ReviewDecision
 from multi_agent_system.deepseek_client import DeepSeekClient
@@ -46,7 +45,11 @@ class GroqClient:
     ) -> None:
         self.model = model
         self.enabled = bool(api_key)
-        self._client: Optional[Groq] = Groq(api_key=api_key) if self.enabled else None
+        self._client = None
+        if self.enabled:
+            from groq import Groq
+
+            self._client = Groq(api_key=api_key)
         self.fallback = fallback
         self.gemini_fallback = gemini_fallback
 
@@ -214,6 +217,7 @@ class GroqClient:
         self, product_spec: Dict[str, Any], html_content: str
     ) -> Dict[str, Any]:
         mock = {
+            "_mock_review": True,
             "verdict": "pass",
             "issues": [],
             "comments": [
@@ -227,7 +231,7 @@ class GroqClient:
             role_prompt=QA_HTML_ROLE_PROMPT,
             user_prompt=(
                 f"Product spec:\n{json.dumps(product_spec, indent=2)}\n\n"
-                f"HTML to review (first 4000 chars):\n{html_content[:4000]}\n\n"
+                f"HTML to review:\n{html_content}\n\n"
                 "Review this InvoiceHound landing page. Check:\n"
                 "1. Does the headline match the value proposition?\n"
                 "2. Are all five core features present?\n"
@@ -240,6 +244,7 @@ class GroqClient:
 
     def review_copy(self, marketing_copy: Dict[str, Any]) -> Dict[str, Any]:
         mock = {
+            "_mock_review": True,
             "verdict": "pass",
             "issues": [],
             "comments": [
