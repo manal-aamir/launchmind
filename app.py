@@ -17,8 +17,10 @@ Then open http://127.0.0.1:5000
 import json
 import os
 import secrets
+import tempfile
 import threading
 from datetime import date
+from html import escape
 from pathlib import Path
 import re
 
@@ -29,6 +31,7 @@ except Exception:
     _WEASYPRINT_OK = False
 
 from flask import Flask, flash, redirect, render_template, request, url_for, Response
+from werkzeug.datastructures import MultiDict
 
 # In-memory pipeline state dict: { invoice_id: { ...status fields... } }
 _pipeline_states: dict = {}
@@ -58,8 +61,11 @@ STORE_DIR = PROJECT_ROOT / "invoice_store"
 STORE_DIR.mkdir(exist_ok=True)
 
 config = json.loads((PROJECT_ROOT / "startup_config.json").read_text()) if (PROJECT_ROOT / "startup_config.json").exists() else {}
-execute_actions = config.get("execute_actions", False) is True
-env = load_dotenv_file(PROJECT_ROOT / ".env") if execute_actions else {}
+execute_actions = config.get("execute_actions") is True and config.get("dry_run") is False
+model_preview = os.environ.get("INVOICEHOUND_MODEL_PREVIEW") == "1"
+env = load_dotenv_file(PROJECT_ROOT / ".env") if execute_actions or model_preview else {}
+if model_preview and not execute_actions:
+    env = {key: value for key, value in env.items() if key.startswith(("GROQ_", "DEEPSEEK_", "GEMINI_"))}
 
 # Clients
 slack_client    = SlackClient(bot_token=env.get("SLACK_BOT_TOKEN", ""))
@@ -107,7 +113,18 @@ reminder_engine = ReminderEngine(
 
 def _save(inv_data: dict) -> None:
     path = STORE_DIR / f"{inv_data['invoice_id']}.json"
-    path.write_text(json.dumps(inv_data, indent=2), encoding="utf-8")
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=STORE_DIR, suffix=".tmp", delete=False
+        ) as handle:
+            pending = Path(handle.name)
+            json.dump(inv_data, handle, indent=2)
+        pending.replace(path)
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
 
 
 def _load(invoice_id: str) -> dict:
@@ -242,7 +259,7 @@ def new_invoice_page():
 
 @app.route("/dashboard")
 def dashboard():
-    return render_template("dashboard.html", invoices=_all_invoices())
+    return render_template("dashboard.html", invoices=_all_invoices(), demo_available=not execute_actions)
 
 
 @app.route("/pipeline/<invoice_id>")
@@ -353,10 +370,16 @@ def pipeline_status(invoice_id):
         if qa_passed is None:
             qa_passed = (str(html_review.get("verdict", "")).lower() == "pass"
                          and str(copy_review.get("verdict", "")).lower() == "pass")
-        issues = list(html_review.get("issues", []) or []) + list(copy_review.get("issues", []) or [])
-        comments = list(html_review.get("comments", []) or []) + list(copy_review.get("comments", []) or [])
+        issues = qa_obj.get("issues", [])
+        comments = [
+            comment
+            for review in (html_review, copy_review)
+            if isinstance(review.get("comments"), list)
+            for comment in review["comments"]
+            if isinstance(comment, str)
+        ]
         state["qa_debug"] = {
-            "verdict": "PASS" if qa_passed else "FAIL",
+            "verdict": ("PASS" if qa_passed else "FAIL") if qa_obj else "PENDING",
             "issues": issues,
             "comments": comments,
         }
@@ -364,6 +387,11 @@ def pipeline_status(invoice_id):
         # CEO review decisions timeline from decision log.
         ceo_review_log = []
         decision_entries = _safe_load_json(rec.get("agent_log", "")) or []
+        state["qa_timeline"] = [
+            entry for entry in decision_entries
+            if isinstance(entry, dict) and entry.get("stage") in {"qa", "qa_recovery", "qa_rerun"}
+        ]
+        state["publication_status"] = (rec.get("publication") or {}).get("status")
         for entry in decision_entries:
             if not isinstance(entry, dict):
                 continue
@@ -418,7 +446,47 @@ def pipeline_status(invoice_id):
 
 @app.route("/submit", methods=["POST"])
 def submit():
-    f = request.form
+    return _submit_invoice(request.form)
+
+
+@app.post("/demo")
+def run_demo():
+    if execute_actions:
+        return redirect(url_for("dashboard"))
+    return _submit_invoice(MultiDict({
+        "project_name": "Interview demo",
+        "client_name": "Example Studio",
+        "client_email": "client@example.test",
+        "item_desc[]": ["Landing page"],
+        "item_qty[]": ["1"],
+        "item_price[]": ["100"],
+        "member_name[]": ["Sam", "Kai", "Jo"],
+        "member_role[]": ["Designer", "Engineer", "QA"],
+        "member_email[]": ["sam@example.test", "kai@example.test", "jo@example.test"],
+        "member_hours[]": ["1", "1", "1"],
+        "run_agents": "on",
+    }), demo=True)
+
+
+class DemoReviewClient(GroqClient):
+    """An offline fixture that rejects the first review of a single demo run."""
+
+    def __init__(self):
+        super().__init__(api_key="")
+        self.first_review = True
+
+    def review_html(self, product_spec, html_content):
+        if self.first_review:
+            self.first_review = False
+            return {
+                "_mock_review": True,
+                "verdict": "fail",
+                "issues": ["The demo QA fixture rejected the first draft to exercise revision."],
+            }
+        return super().review_html(product_spec, html_content)
+
+
+def _submit_invoice(f, *, demo=False):
     development_request = f.get("development_request", "").strip()
 
     try:
@@ -459,6 +527,8 @@ def submit():
         flash(str(exc), "error")
         return redirect(url_for("new_invoice_page"))
     record = _invoice_to_record(inv)
+    if demo:
+        record["offline_demo"] = True
     record["project_description"] = development_request
     _save(record)
 
@@ -500,7 +570,7 @@ def submit():
             receipt = client_sg.send_email(
                 subject=subject,
                 plain_text=plain_body,
-                html_text=f"<pre style='font-family:Arial,sans-serif;font-size:14px'>{plain_body}</pre>",
+                html_text=f"<pre style='font-family:Arial,sans-serif;font-size:14px'>{escape(plain_body)}</pre>",
                 pdf_bytes=pdf_bytes,
                 pdf_filename=f"InvoiceHound_{inv.invoice_id}.pdf",
             ) if execute_actions else {"ok": "dry-run"}
@@ -545,10 +615,10 @@ def submit():
                 print(f"[Pipeline:{inv_id}] START")
                 print(f"[Pipeline:{inv_id}] Build request: {development_request}")
                 ceo = CEOAgent(
-                    groq_client=groq_client,
+                    groq_client=DemoReviewClient() if demo else groq_client,
                     deepseek_client=deepseek_client,
                     gemini_client=gemini_client,
-                    redis_bus=redis_bus,
+                    redis_bus=None if demo else redis_bus,
                     slack_client=slack_client,
                     github_client=github_client,
                     sendgrid_client=sendgrid_client,
@@ -624,8 +694,8 @@ def submit():
                     c.get("body", "") for c in comments_raw if isinstance(c, dict)
                 ][:2]
 
-                state["done"] = True
                 rec = _load(inv_id)
+                rec["publication"] = result.get("publication", {})
                 rec["pr_url"]    = state["pr_url"]
                 rec["issue_url"] = state["issue_url"]
                 rec["agent_log"] = result.get("decision_log_path", "")
@@ -647,6 +717,7 @@ def submit():
                 rec["landing_html"] = state["landing_html"]
                 rec["qa_report"] = state["qa_report"]
                 _save(rec)
+                state["done"] = True
                 print(f"[Pipeline:{inv_id}] ISSUE: {state['issue_url']}")
                 print(f"[Pipeline:{inv_id}] PR: {state['pr_url']}")
                 print(f"[Pipeline:{inv_id}] Marketing email_sent={state['email_sent']} slack_ok={state['slack_ok']}")
@@ -670,6 +741,9 @@ def submit():
 def remind(invoice_id, day):
     try:
         record = _load(invoice_id)
+        if execute_actions and record.get("offline_demo"):
+            flash("Demo invoices can only be used in dry-run mode.", "info")
+            return redirect(url_for("dashboard"))
         inv = _rebuild_invoice(record)
         result = reminder_engine.check_and_send(inv, simulate_days_overdue=day)
 
@@ -739,6 +813,9 @@ def download_member_invoice(invoice_id, member_name):
 def mark_paid(invoice_id):
     try:
         record = _load(invoice_id)
+        if execute_actions and record.get("offline_demo"):
+            flash("Demo invoices can only be used in dry-run mode.", "info")
+            return redirect(url_for("dashboard"))
         if record.get("paid"):
             flash("This invoice is already marked paid.", "info")
             return redirect(url_for("dashboard"))
@@ -773,7 +850,7 @@ def mark_paid(invoice_id):
                         plain_body = (
                             f"Dear {name},\n\n"
                             f"Payment has been received for {inv.project_name} (Invoice {inv.invoice_id}).\n\n"
-                            f"Your earnings: Rs {amount:,.2f}\n"
+                            f"Your earnings: {inv.currency} {amount:,.2f}\n"
                             f"Hours logged: {split.get('hours', member.hours_worked)}\n\n"
                             "Please find your PDF earnings statement attached.\n\n"
                             "Best regards,\nInvoiceHound"
@@ -784,12 +861,16 @@ def mark_paid(invoice_id):
                             to_email=to_email,
                         )
                         file_member = name.strip().replace(" ", "_")
-                        receipt = sg.send_email(
-                            subject=subject,
-                            plain_text=plain_body,
-                            html_text=f"<pre style='font-family:Arial,sans-serif;font-size:14px'>{plain_body}</pre>",
-                            pdf_bytes=pdf_bytes,
-                            pdf_filename=f"Earnings_{inv.invoice_id}_{file_member}.pdf",
+                        receipt = reminder_engine.delivery.send_once(
+                            inv.invoice_id,
+                            f"payout_email:{name}",
+                            lambda: sg.send_email(
+                                subject=subject,
+                                plain_text=plain_body,
+                                html_text=f"<pre style='font-family:Arial,sans-serif;font-size:14px'>{escape(plain_body)}</pre>",
+                                pdf_bytes=pdf_bytes,
+                                pdf_filename=f"Earnings_{inv.invoice_id}_{file_member}.pdf",
+                            ),
                         )
                         record["team_payout_email_receipts"].append(
                             {"member": name, "email": to_email, "amount": amount, "receipt": receipt}

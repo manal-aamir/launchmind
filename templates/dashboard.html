@@ -3,6 +3,12 @@
 {% block content %}
 <h1>Invoice Dashboard</h1>
 <p style="color:#64748b;margin-bottom:24px">All invoices and their payment + reminder status.</p>
+{% if demo_available %}
+  <form method="post" action="{{ url_for('run_demo') }}" style="margin-bottom:24px">
+    <button class="btn btn-green">Run interview demo</button>
+    <p style="color:#94a3b8;margin-top:8px">Creates a sample PKR 100 invoice and demonstrates QA rejection and recovery offline.</p>
+  </form>
+{% endif %}
 
 {% if not invoices %}
   <div class="card" style="text-align:center;padding:48px;color:#475569">
@@ -15,6 +21,9 @@
     <div>
       <div style="font-size:18px;font-weight:700">{{ inv.project_name }}</div>
       <div style="color:#64748b;font-size:13px">{{ inv.invoice_id }} &nbsp;•&nbsp; Client: {{ inv.client_name }}</div>
+      {% if inv.agent_log %}
+        <a href="{{ url_for('pipeline_status', invoice_id=inv.invoice_id) }}">View agent run</a>
+      {% endif %}
     </div>
     <div style="text-align:right">
       <div style="font-size:22px;font-weight:700;color:#22c55e">{{ inv.currency }} {{ "%.2f"|format(inv.total_amount) }}</div>

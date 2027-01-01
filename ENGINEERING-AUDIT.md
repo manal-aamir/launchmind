@@ -6,7 +6,7 @@
 - Live launch publishing requires a passing review from a configured model. Rejected and mock approvals never call publishing adapters. The older AutoGen demo runs with publication disabled.
 - Invoice delivery runs a separate financial QA check on the recipient, total, and payment allocation. The invoice HTML, reminders, and payout statements use line-item totals and reconciled shares. The demo has no automatic tax. Client invoice downloads omit the internal team split.
 - The reminder ledger claims each invoice and escalation stage in SQLite before attempting delivery. Retries and concurrent requests share that claim. An uncertain result stays flagged for provider reconciliation, so a timeout never triggers an automatic resend.
-- Nine tests cover the Flask invoice lifecycle, QA approval and rejection, the revision edge, deadline escalation, duplicate and uncertain delivery, and correct totals.
+- Fourteen tests cover the Flask invoice lifecycle, the one-click demo after restart, QA approval and rejection, malformed review responses, the revision edge, deadline escalation, duplicate and uncertain delivery, and correct totals.
 
 ## Live operation
 

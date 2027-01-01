@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from fractions import Fraction
+from html import escape
 from math import isfinite
 from typing import List
 
@@ -171,21 +172,21 @@ class InvoiceEngine:
             item_rows += f"""
             <tr style="background:{bg}">
               <td style="text-align:center;border:1px solid #d1d5db;padding:9px 8px">{idx}</td>
-              <td style="border:1px solid #d1d5db;padding:9px 12px">{item.description}</td>
+              <td style="border:1px solid #d1d5db;padding:9px 12px">{escape(item.description)}</td>
               <td style="text-align:center;border:1px solid #d1d5db;padding:9px 8px">{qty_display}</td>
-              <td style="text-align:right;border:1px solid #d1d5db;padding:9px 12px">{inv.currency} {item.unit_price:,.2f}</td>
-              <td style="text-align:right;border:1px solid #d1d5db;padding:9px 12px;font-weight:600">{inv.currency} {item.total:,.2f}</td>
+              <td style="text-align:right;border:1px solid #d1d5db;padding:9px 12px">{escape(inv.currency)} {item.unit_price:,.2f}</td>
+              <td style="text-align:right;border:1px solid #d1d5db;padding:9px 12px;font-weight:600">{escape(inv.currency)} {item.total:,.2f}</td>
             </tr>"""
 
         split_rows = ""
         for name, data in inv.payment_splits.items():
             split_rows += f"""
             <tr>
-              <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb">{name}</td>
-              <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;color:#6b7280">{data['role']}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb">{escape(name)}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;color:#6b7280">{escape(data['role'])}</td>
               <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;text-align:center">{data['hours']}h</td>
               <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;text-align:center">{data['percentage']}%</td>
-              <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;text-align:right;color:#16a34a;font-weight:700">{inv.currency} {data['amount']:,.2f}</td>
+              <td style="padding:7px 10px;border-bottom:1px solid #e5e7eb;text-align:right;color:#16a34a;font-weight:700">{escape(inv.currency)} {data['amount']:,.2f}</td>
             </tr>"""
 
         internal_split_html = (
@@ -206,7 +207,7 @@ class InvoiceEngine:
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Invoice {inv.invoice_id} — {inv.project_name}</title>
+  <title>Invoice {escape(inv.invoice_id)} — {escape(inv.project_name)}</title>
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     body {{ font-family: Arial, Helvetica, sans-serif; font-size: 13px; color: #1f2937;
@@ -307,10 +308,10 @@ class InvoiceEngine:
     <div class="doc-title">
       <h1>{'Tax Invoice' if inv.paid else 'Invoice'}</h1>
       <table>
-        <tr><td>Invoice No:</td><td><strong>{inv.invoice_id}</strong></td></tr>
-        <tr><td>Project:</td><td><strong>{inv.project_name}</strong></td></tr>
-        <tr><td>Issue Date:</td><td>{inv.issue_date}</td></tr>
-        <tr><td>Due Date:</td><td><strong>{inv.due_date}</strong></td></tr>
+        <tr><td>Invoice No:</td><td><strong>{escape(inv.invoice_id)}</strong></td></tr>
+        <tr><td>Project:</td><td><strong>{escape(inv.project_name)}</strong></td></tr>
+        <tr><td>Issue Date:</td><td>{escape(inv.issue_date)}</td></tr>
+        <tr><td>Due Date:</td><td><strong>{escape(inv.due_date)}</strong></td></tr>
       </table>
     </div>
   </div>
@@ -322,18 +323,18 @@ class InvoiceEngine:
   <div class="parties">
     <div class="party">
       <div class="party-label">Bill To</div>
-      <div class="party-name">{inv.client_name}</div>
+      <div class="party-name">{escape(inv.client_name)}</div>
       <div class="party-detail">
-        {inv.client_email}<br>
-        Payment due: <strong>{inv.due_date}</strong>
+        {escape(inv.client_email)}<br>
+        Payment due: <strong>{escape(inv.due_date)}</strong>
       </div>
     </div>
     <div class="party">
       <div class="party-label">From</div>
-      <div class="party-name">{inv.project_name} Team</div>
+      <div class="party-name">{escape(inv.project_name)} Team</div>
       <div class="party-detail">
         <strong>Powered by InvoiceHound</strong><br>
-        Issued: {inv.issue_date}
+        Issued: {escape(inv.issue_date)}
       </div>
     </div>
   </div>
@@ -360,7 +361,7 @@ class InvoiceEngine:
     <div class="totals-box">
       <div class="totals-row grand">
         <span>Total Due</span>
-        <span>{inv.currency} {total:,.2f}</span>
+        <span>{escape(inv.currency)} {total:,.2f}</span>
       </div>
     </div>
   </div>
@@ -382,7 +383,7 @@ class InvoiceEngine:
         """Generate a personal earnings statement for one team member."""
         data = inv.payment_splits.get(member_name)
         if not data:
-            return f"<p>No split data found for {member_name}</p>"
+            return f"<p>No split data found for {escape(member_name)}</p>"
 
         total = data["amount"]
         total_hours = sum(v["hours"] for v in inv.payment_splits.values())
@@ -391,7 +392,7 @@ class InvoiceEngine:
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Earnings Statement — {member_name}</title>
+  <title>Earnings Statement — {escape(member_name)}</title>
   <style>
     *, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
     body {{ font-family: Arial, Helvetica, sans-serif; font-size: 13px; color: #1f2937;
@@ -447,10 +448,10 @@ class InvoiceEngine:
     <div class="doc-title">
       <h1>Earnings Statement</h1>
       <table>
-        <tr><td>Project Invoice:</td><td><strong>{inv.invoice_id}</strong></td></tr>
-        <tr><td>Project:</td><td>{inv.project_name}</td></tr>
-        <tr><td>Issue Date:</td><td>{inv.issue_date}</td></tr>
-        <tr><td>Due Date:</td><td><strong>{inv.due_date}</strong></td></tr>
+        <tr><td>Project Invoice:</td><td><strong>{escape(inv.invoice_id)}</strong></td></tr>
+        <tr><td>Project:</td><td>{escape(inv.project_name)}</td></tr>
+        <tr><td>Issue Date:</td><td>{escape(inv.issue_date)}</td></tr>
+        <tr><td>Due Date:</td><td><strong>{escape(inv.due_date)}</strong></td></tr>
       </table>
     </div>
   </div>
@@ -461,11 +462,11 @@ class InvoiceEngine:
   <div class="member-card">
     <div>
       <div class="field-label">Team Member</div>
-      <div class="field-value">{member_name}</div>
+      <div class="field-value">{escape(member_name)}</div>
     </div>
     <div>
       <div class="field-label">Role</div>
-      <div class="field-value">{data['role']}</div>
+      <div class="field-value">{escape(data['role'])}</div>
     </div>
     <div>
       <div class="field-label">Hours Worked</div>
@@ -490,7 +491,7 @@ class InvoiceEngine:
       <tbody>
         <tr style="background:#fff">
           <td>Total project invoice (excl. GST)</td>
-          <td style="text-align:right">{inv.currency} {inv.total_amount:,.2f}</td>
+          <td style="text-align:right">{escape(inv.currency)} {inv.total_amount:,.2f}</td>
         </tr>
         <tr style="background:#f9fafb">
           <td>Your hours</td>
@@ -502,11 +503,11 @@ class InvoiceEngine:
         </tr>
         <tr style="background:#f9fafb">
           <td style="font-weight:700;color:#166534">Your earnings</td>
-          <td style="text-align:right;font-weight:700;color:#166534">{inv.currency} {total:,.2f}</td>
+          <td style="text-align:right;font-weight:700;color:#166534">{escape(inv.currency)} {total:,.2f}</td>
         </tr>
         <tr style="background:#f9fafb">
           <td style="font-weight:800;color:#166534">YOUR TOTAL</td>
-          <td style="text-align:right;font-weight:800;color:#166534">{inv.currency} {total:,.2f}</td>
+          <td style="text-align:right;font-weight:800;color:#166534">{escape(inv.currency)} {total:,.2f}</td>
         </tr>
       </tbody>
     </table>
@@ -515,13 +516,13 @@ class InvoiceEngine:
   <!-- Totals -->
   <div class="totals">
     <div class="totals-box">
-      <div class="totals-row grand"><span>Your Total ({inv.currency})</span><span>{inv.currency} {total:,.2f}</span></div>
+      <div class="totals-row grand"><span>Your Total ({escape(inv.currency)})</span><span>{escape(inv.currency)} {total:,.2f}</span></div>
     </div>
   </div>
 
   <div class="footer">
     <span>Generated by <strong>InvoiceHound</strong></span>
-    <span>Project invoice: {inv.invoice_id} · Client: {inv.client_name}</span>
+    <span>Project invoice: {escape(inv.invoice_id)} · Client: {escape(inv.client_name)}</span>
   </div>
 </div>
 </body>

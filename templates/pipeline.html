@@ -213,10 +213,26 @@
       <span class="label">verdict</span>
       {% if qa.get('verdict') == 'PASS' %}
         <div class="pill-pass">PASS</div>
-      {% else %}
+      {% elif qa.get('verdict') == 'FAIL' %}
         <div class="pill-fail">FAIL</div>
+      {% else %}
+        <div>Pending review</div>
       {% endif %}
     </div>
+    {% if pipeline.get('publication_status') %}
+      <p>Publication {{ 'simulated (dry run)' if pipeline.publication_status == 'dry_run' else pipeline.publication_status }}</p>
+    {% endif %}
+    {% if pipeline.get('qa_timeline') %}
+      <ol style="padding-left:20px;color:#e2e8f0">
+        {% for step in pipeline.qa_timeline %}
+          <li>{{ step.detail }}
+            {% for finding in step.data.get('issues', []) %}
+              <div style="color:#94a3b8">{{ finding }}</div>
+            {% endfor %}
+          </li>
+        {% endfor %}
+      </ol>
+    {% endif %}
     <div style="margin-top:10px" class="box">
       <span class="label">issues</span>
       <ul style="margin:0;padding-left:18px;color:#94a3b8;font-size:13px">

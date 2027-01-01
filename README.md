@@ -2,7 +2,7 @@
 
 InvoiceHound is a tool for freelance teams that generates **one professional client invoice**, splits earnings **internally by hours logged**, and automatically escalates payment reminders on **Day 1 / Day 7 / Day 14** until the client pays.
 
-This repository contains a 5-agent Multi‑Agent System (MAS) that runs end‑to‑end: the CEO decomposes tasks, Product writes the product spec, Engineer generates a landing page and opens a GitHub PR, Marketing prepares launch assets and posts to Slack, and QA reviews and comments on the PR.
+InvoiceHound also demonstrates a five-agent launch workflow. The CEO coordinates the work, Product writes the spec, Engineer drafts a landing page, Marketing drafts the launch copy, and QA reviews both drafts before publication.
 
 ---
 <img width="1395" height="491" alt="Screenshot 2026-03-26 at 3 36 45 PM" src="https://github.com/user-attachments/assets/bc128ed6-23f1-4575-a28b-e83ea4065503" />
@@ -10,11 +10,16 @@ This repository contains a 5-agent Multi‑Agent System (MAS) that runs end‑to
 
 ## Agent architecture (who talks to who)
 
-- **CEO → Product**: task message (product spec JSON)
-- **CEO → Engineer**: task message (landing page + GitHub issue/PR)
-- **CEO → Marketing**: task message (tagline, email, social posts, Slack launch)
-- **QA → GitHub**: PR review comments on `index.html`
-- **All agents ↔ MessageBus**: every message is logged for `/messages` + evaluator inspection
+```mermaid
+flowchart LR
+    CEO --> Product --> Engineer --> Marketing --> QA
+    QA -->|Rejected| Revision[Engineer revises] --> Recheck[QA reviews again]
+    QA -->|Approved| Publish[Publication gate]
+    Recheck -->|Approved| Publish
+    Recheck -->|Rejected| Blocked[Publication blocked]
+```
+
+The invoice workflow is separate. Flask takes the form input, the invoice engine computes the total and team shares, and the reminder engine claims each invoice and escalation stage in SQLite before contacting a provider.
 
 ---
 
@@ -32,9 +37,13 @@ Use Python with Flask, LangGraph, and langchain-core installed. Install the full
 
 ### Try the complete flow locally
 
-Start Flask, open http://127.0.0.1:8080, and enter a synthetic invoice (for example, one PKR 100 line item and three team members with one hour each). Check **Run multi-agent pipeline** to see the QA stage. On the dashboard, download the client invoice, preview a Day 14 reminder, and mark the invoice paid. The three shares should be PKR 33.34, 33.33, and 33.33. For concurrent delivery and failed-QA demonstrations, run the regression suite above.
+Start Flask and open the [dashboard](http://127.0.0.1:8080/dashboard). Click **Run interview demo** to create a sample PKR 100 invoice and run all five agents. The QA timeline shows a simulated first-review rejection, an engineering revision, and a second review. Back on the dashboard, download the client invoice, preview a Day 14 reminder, and mark the invoice paid. The three shares should be PKR 33.34, 33.33, and 33.33.
 
 The shipped configuration keeps live actions disabled. See [the engineering audit](ENGINEERING-AUDIT.md) before connecting external integrations.
+
+### Preview model output
+
+With your provider credentials in the gitignored `.env`, set `$env:INVOICEHOUND_MODEL_PREVIEW = '1'` in PowerShell before starting Flask. Submit a regular sample invoice with **Run multi-agent pipeline** selected to use the configured model. Keep the shipped dry-run settings to disable GitHub, Slack, and SendGrid writes. **Run interview demo** always uses offline fixtures.
 
 ## Platforms / integrations (what the agents do)
 

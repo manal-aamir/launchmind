@@ -447,7 +447,7 @@ class CEOAgent:
     def _save_decision_log(self) -> Path:
         logs_dir = self.output_dir / "logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         path = logs_dir / f"ceo_decisions_{ts}.json"
         payload = [{"stage": e.stage, "detail": e.detail, "data": e.data} for e in self.logs]
         path.write_text(json.dumps(payload, indent=2, ensure_ascii=True), encoding="utf-8")

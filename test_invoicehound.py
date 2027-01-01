@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 import sys
 import tempfile
+import time
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -26,6 +27,23 @@ def sample_invoice(hours=(1, 1, 1)):
 
 
 class InvoiceRegressionTests(unittest.TestCase):
+    def test_invalid_qa_response_cannot_approve_a_launch(self):
+        provider = Mock(model="test")
+        provider.review_copy.return_value = {"verdict": "pass", "issues": []}
+        qa = QAAgent(provider, Mock())
+        for response in (
+            None,
+            {"verdict": "pass"},
+            {"verdict": "pass", "issues": None},
+            {"verdict": "pass", "issues": ""},
+            {"verdict": "fail", "issues": []},
+        ):
+            with self.subTest(response=response):
+                provider.review_html.return_value = response
+                passed, _, issues, _ = qa.run({"engineer": {"html": "<h1>Demo</h1>"}})
+                self.assertFalse(passed)
+                self.assertTrue(issues)
+
     def test_split_preserves_every_cent(self):
         splits = sample_invoice().payment_splits
         amounts = [Decimal(str(item["amount"])) for item in splits.values()]
@@ -165,6 +183,66 @@ class InvoiceRegressionTests(unittest.TestCase):
                 self.assertEqual(web._load(invoice_id)["payment_splits"]["Demo Member"]["amount"], 100)
                 self.assertEqual(client.post(f"/remind/{invoice_id}/14").status_code, 302)
                 self.assertIn("none_paid", web._load(invoice_id)["reminder_receipts"])
+
+    def test_dashboard_demo_shows_qa_recovery_and_survives_restart(self):
+        import app as web
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                patch.object(web, "STORE_DIR", root),
+                patch.object(web, "PROJECT_ROOT", root),
+                patch.object(web, "_pipeline_states", {}),
+                patch.object(web, "execute_actions", False),
+            ):
+                client = web.app.test_client()
+                self.assertIn(b"Run interview demo", client.get("/dashboard").data)
+                created = client.post("/demo")
+                self.assertEqual(created.status_code, 302)
+                invoice_id = created.location.rsplit("/", 1)[-1]
+                deadline = time.monotonic() + 10
+                while not web._pipeline_states[invoice_id].get("done") and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(web._pipeline_states[invoice_id].get("done"))
+                web._pipeline_states.clear()
+                result = client.get(created.location)
+                self.assertEqual(result.status_code, 200)
+                self.assertIn(b"rejected the first draft", result.data)
+                self.assertIn(b"Publication simulated (dry run)", result.data)
+                self.assertIn(b"View agent run", client.get("/dashboard").data)
+
+    def test_payout_notification_is_deduplicated_across_engine_restarts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "deliveries.sqlite3"
+            slack = Mock()
+            slack.post_block_message.return_value = {"ok": True}
+            invoice = sample_invoice()
+            first = ReminderEngine(slack, Mock(), "team", dry_run=False, delivery=ReminderDelivery(path))
+            second = ReminderEngine(slack, Mock(), "team", dry_run=False, delivery=ReminderDelivery(path))
+            self.assertEqual(first.distribute_payment(invoice)["slack_receipt"]["status"], "accepted")
+            self.assertTrue(second.distribute_payment(invoice)["slack_receipt"]["duplicate"])
+            slack.post_block_message.assert_called_once()
+
+    def test_invoice_labels_render_as_literal_text(self):
+        invoice = sample_invoice()
+        invoice.client_name = "A & B <Studio>"
+        invoice.line_items[0].description = "Design <Draft>"
+        html = InvoiceEngine().generate_html(invoice)
+        self.assertIn("A &amp; B &lt;Studio&gt;", html)
+        self.assertIn("Design &lt;Draft&gt;", html)
+        self.assertNotIn("<Studio>", html)
+
+    def test_failed_save_preserves_previous_invoice(self):
+        import app as web
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory)
+            with patch.object(web, "STORE_DIR", store):
+                web._save({"invoice_id": "INV-1", "paid": False})
+                with self.assertRaises(TypeError):
+                    web._save({"invoice_id": "INV-1", "paid": object()})
+                self.assertFalse(web._load("INV-1")["paid"])
+                self.assertEqual(list(store.glob("*.tmp")), [])
 
 
 if __name__ == "__main__":

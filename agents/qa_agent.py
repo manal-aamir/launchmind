@@ -107,12 +107,22 @@ class QAAgent:
         copy_review = self.groq.review_copy(marketing)
 
         issues: List[str] = []
-        issues.extend(list(html_review.get("issues", [])))
-        issues.extend(list(copy_review.get("issues", [])))
-
-        html_verdict = str(html_review.get("verdict", "fail")).lower()
-        copy_verdict = str(copy_review.get("verdict", "fail")).lower()
-        passed = (html_verdict == "pass") and (copy_verdict == "pass") and not issues
+        if not html.strip():
+            issues.append("The landing page is missing.")
+        for label, review in (("HTML", html_review), ("Copy", copy_review)):
+            verdict = review.get("verdict") if isinstance(review, dict) else None
+            findings = review.get("issues") if isinstance(review, dict) else None
+            if (
+                verdict not in ("pass", "fail")
+                or not isinstance(findings, list)
+                or any(not isinstance(issue, str) or not issue.strip() for issue in findings)
+            ):
+                issues.append(f"{label} review returned an invalid response.")
+                continue
+            issues.extend(findings)
+            if verdict == "fail" and not findings:
+                issues.append(f"{label} review failed without a specific finding.")
+        passed = not issues
 
         notes = "QA passed — HTML and copy approved." if passed else "QA failed — issues found."
         report = {
@@ -121,7 +131,7 @@ class QAAgent:
             "copy_review": copy_review,
             "review_receipt": {"ok": False, "reason": "draft"},
             "mock_review": any(
-                review.get("_mock_review") is True
+                isinstance(review, dict) and review.get("_mock_review") is True
                 for review in (html_review, copy_review)
             ),
         }

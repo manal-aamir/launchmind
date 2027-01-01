@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, timedelta
+from html import escape
 from typing import Any, Dict
 
 from multi_agent_system.reminder_delivery import ReminderDelivery
@@ -245,7 +246,7 @@ The {inv.project_name} Team
             body_text = self._email_body_day14(inv)
             # IMPORTANT: keep email body plain-text only. We still provide an
             # HTML wrapper for SendGrid, but it must NOT include the invoice HTML inline.
-            body_html = f"<pre style='font-family:Arial,sans-serif;font-size:13px;white-space:pre-wrap'>{body_text}</pre>"
+            body_html = f"<pre style='font-family:Arial,sans-serif;font-size:13px;white-space:pre-wrap'>{escape(body_text)}</pre>"
             pdf_bytes = None
             if _WEASYPRINT_OK:
                 try:
@@ -328,9 +329,11 @@ The {inv.project_name} Team
 
         receipt: Dict[str, Any] = {"ok": "dry-run"}
         if not self.dry_run and self.slack_channel_id:
-            receipt = self.slack_client.post_block_message(
-                channel=self.slack_channel_id,
-                text=f"Payment received: {inv.project_name}",
-                blocks=blocks,
+            receipt = self.delivery.send_once(inv.invoice_id, "payout_slack", lambda:
+                self.slack_client.post_block_message(
+                    channel=self.slack_channel_id,
+                    text=f"Payment received: {inv.project_name}",
+                    blocks=blocks,
+                )
             )
         return {"splits": splits, "slack_receipt": receipt}
